@@ -31,6 +31,25 @@ $rows = $stm->fetchAll();
 
 $contagem = $conn->query("SELECT status, COUNT(*) FROM intencao GROUP BY status")->fetchAll(PDO::FETCH_KEY_PAIR);
 
+// Dados para o cálculo de estatísticas no Web Worker.
+// Só campos de contagem: nenhum nome, contato ou texto da intenção (LGPD).
+$dadosEstatistica = array_map(function ($r) {
+    return [
+        'tipo'   => $r->tipo_Intencao,
+        'status' => $r->status,
+        'origem' => $r->origem,
+        'data'   => $r->data_Pedido,
+        'missa'  => $r->id_Evento ? (int) $r->id_Evento : null,
+    ];
+}, $rows);
+
+// Rótulos usados para mostrar o resultado
+$nomesEstatistica = [
+    'tipos'  => array_map(fn ($t) => $t['nome'], $tipos),
+    'status' => array_map(fn ($s) => $s['nome'], $todosStatus),
+    'origem' => ['O' => 'Online', 'S' => 'Secretaria'],
+];
+
 // monta links preservando o outro filtro
 function linkFiltro($tipo, $status)
 {
@@ -80,6 +99,44 @@ cabecalhoPagina(
         </a>
     <?php endforeach; ?>
 </nav>
+
+<!-- ======================================================
+     ESTATÍSTICAS COM WEB WORKER (thread separada no navegador)
+     ====================================================== -->
+<section class="cartao mb-3 p-3 p-md-4" aria-labelledby="estatTitulo">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h2 class="h5 mb-1" id="estatTitulo"><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Estatísticas das intenções</h2>
+            <p class="texto-secundario small mb-0">
+                Cálculo pesado (simulado). Enquanto calcula, tente digitar na busca ou abrir um "Excluir" da lista.
+            </p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-principal" id="estatComWorker">
+                <i class="bi bi-cpu" aria-hidden="true"></i> Calcular com Web Worker
+            </button>
+            <button type="button" class="btn btn-suave" id="estatSemWorker">
+                <i class="bi bi-hourglass" aria-hidden="true"></i> Calcular sem worker (trava)
+            </button>
+            <button type="button" class="btn btn-outline-secondary" id="estatCancelar" hidden>
+                <i class="bi bi-stop-circle" aria-hidden="true"></i> Cancelar
+            </button>
+        </div>
+    </div>
+
+    <!-- Prova de que a página está respondendo: atualizado pelo JavaScript a cada 100 ms -->
+    <div class="d-flex flex-wrap gap-3 align-items-center mt-3 small">
+        <span><i class="bi bi-activity" aria-hidden="true"></i> Página respondendo: <strong id="estatRelogio" class="font-monospace">0.0 s</strong></span>
+        <span>Maior travamento da tela: <strong id="estatTravamento" class="font-monospace">0 ms</strong></span>
+    </div>
+
+    <div class="progress mt-2" role="progressbar" aria-label="Progresso do cálculo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="estatBarra" hidden style="height:10px">
+        <div class="progress-bar" style="width:0%;background:var(--cat-primaria)"></div>
+    </div>
+    <p class="small mt-2 mb-0" id="estatSituacao" role="status" aria-live="polite"></p>
+
+    <div id="estatResultado" class="row g-2 mt-1" hidden></div>
+</section>
 
 <section class="cartao">
     <div class="barra-ferramentas">
@@ -169,5 +226,160 @@ cabecalhoPagina(
         </div>
     <?php endif; ?>
 </section>
+
+<!-- Mesmo cálculo do worker, carregado na página só para o modo "sem worker" -->
+<script src="../assets/js/estatisticas_calculo.js"></script>
+<script>
+(function () {
+    var INTENCOES = <?= json_encode($dadosEstatistica, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+    var NOMES = <?= json_encode($nomesEstatistica, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+
+    var btnCom = document.getElementById('estatComWorker');
+    var btnSem = document.getElementById('estatSemWorker');
+    var btnCancelar = document.getElementById('estatCancelar');
+    var barra = document.getElementById('estatBarra');
+    var situacao = document.getElementById('estatSituacao');
+    var resultado = document.getElementById('estatResultado');
+    var relogio = document.getElementById('estatRelogio');
+    var travamento = document.getElementById('estatTravamento');
+
+    var worker = null;
+    var calculando = false;
+    var maiorTravamento = 0;
+
+    // ---------- relógio: se ele parar, a página travou ----------
+    var inicioRelogio = Date.now();
+    var ultimoTique = Date.now();
+    setInterval(function () {
+        var agora = Date.now();
+        var intervalo = agora - ultimoTique - 100; // atraso além dos 100 ms esperados
+        ultimoTique = agora;
+        relogio.textContent = ((agora - inicioRelogio) / 1000).toFixed(1) + ' s';
+        if (calculando) {
+            maiorTravamento = Math.max(maiorTravamento, intervalo);
+            travamento.textContent = Math.max(0, Math.round(maiorTravamento)) + ' ms';
+        }
+    }, 100);
+
+    function comecar(texto) {
+        calculando = true;
+        maiorTravamento = 0;
+        travamento.textContent = '0 ms';
+        btnCom.disabled = btnSem.disabled = true;
+        resultado.hidden = true;
+        barra.hidden = false;
+        mostrarProgresso(0);
+        situacao.textContent = texto;
+    }
+
+    function terminar() {
+        calculando = false;
+        btnCom.disabled = btnSem.disabled = false;
+        btnCancelar.hidden = true;
+        barra.hidden = true;
+        worker = null;
+    }
+
+    function mostrarProgresso(p) {
+        barra.setAttribute('aria-valuenow', p);
+        barra.firstElementChild.style.width = p + '%';
+    }
+
+    // ---------- COM worker: o cálculo vai para outra thread ----------
+    btnCom.addEventListener('click', function () {
+        if (!window.Worker) {
+            situacao.textContent = 'Este navegador não suporta Web Workers.';
+            return;
+        }
+        comecar('Calculando no Web Worker… a página continua livre.');
+        btnCancelar.hidden = false;
+
+        worker = new Worker('../assets/js/estatisticas_worker.js');
+        worker.onmessage = function (e) {
+            if (e.data.tipo === 'progresso') {
+                mostrarProgresso(e.data.valor);
+            } else if (e.data.tipo === 'fim') {
+                worker.terminate();
+                terminar();
+                mostrarResultado(e.data.resultado, 'com Web Worker');
+            }
+        };
+        worker.onerror = function (e) {
+            terminar();
+            situacao.textContent = 'Erro no worker: ' + e.message;
+        };
+        worker.postMessage(INTENCOES); // envia uma cópia dos dados para a thread
+    });
+
+    btnCancelar.addEventListener('click', function () {
+        if (worker) worker.terminate(); // encerra a thread na hora
+        terminar();
+        situacao.textContent = 'Cálculo cancelado.';
+    });
+
+    // ---------- SEM worker: o cálculo roda na thread da página ----------
+    btnSem.addEventListener('click', function () {
+        comecar('Calculando na própria página… a tela vai congelar.');
+        // espera a tela desenhar a mensagem antes de travar
+        setTimeout(function () {
+            var t0 = Date.now();
+            var r = calcularEstatisticas(INTENCOES, null);
+            // durante o cálculo o relógio não roda: o tempo todo foi travamento
+            maiorTravamento = Date.now() - t0;
+            travamento.textContent = maiorTravamento + ' ms';
+            terminar();
+            mostrarResultado(r, 'sem worker');
+        }, 50);
+    });
+
+    // ---------- mostra o resultado ----------
+    function nome(grupo, chave) {
+        return (NOMES[grupo] && NOMES[grupo][chave]) || chave;
+    }
+
+    function listaContagem(grupo, contagem) {
+        return Object.keys(contagem).map(function (k) {
+            return nome(grupo, k) + ': ' + contagem[k];
+        }).join(' · ') || '—';
+    }
+
+    function mesBR(aaaamm) {
+        if (!aaaamm) return '—';
+        var p = aaaamm.chave.split('-');
+        return p[1] + '/' + p[0] + ' (' + aaaamm.valor + ')';
+    }
+
+    function bloco(titulo, valor) {
+        var col = document.createElement('div');
+        col.className = 'col-sm-6 col-lg-4';
+        var caixa = document.createElement('div');
+        caixa.className = 'p-2 rounded h-100';
+        caixa.style.border = '1px solid var(--cat-borda)';
+        var t = document.createElement('div');
+        t.className = 'texto-secundario small';
+        t.textContent = titulo;
+        var v = document.createElement('div');
+        v.className = 'fw-semibold';
+        v.textContent = valor;
+        caixa.append(t, v);
+        col.append(caixa);
+        return col;
+    }
+
+    function mostrarResultado(r, modo) {
+        resultado.replaceChildren(
+            bloco('Total de intenções', r.total),
+            bloco('Por situação', listaContagem('status', r.porStatus)),
+            bloco('Por origem', listaContagem('origem', r.porOrigem) + ' (' + r.percentualOnline + '% online)'),
+            bloco('Tipo mais pedido', r.tipoMaisPedido ? nome('tipos', r.tipoMaisPedido.chave) + ' (' + r.tipoMaisPedido.valor + ')' : '—'),
+            bloco('Média por missa', r.mediaPorMissa.toFixed(1).replace('.', ',') + ' intenção(ões) em ' + r.qtdMissas + ' missa(s); ' + r.semMissa + ' sem missa'),
+            bloco('Mês com mais pedidos', mesBR(r.mesMaisPedidos))
+        );
+        resultado.hidden = false;
+        situacao.textContent = 'Pronto ' + modo + ' em ' + (r.tempoMs / 1000).toFixed(1).replace('.', ',') +
+            ' s. Maior travamento da tela: ' + Math.max(0, Math.round(maiorTravamento)) + ' ms.';
+    }
+})();
+</script>
 
 <?php require '../includes/layout_rodape.php'; ?>

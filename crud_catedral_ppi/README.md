@@ -99,6 +99,7 @@ Entre com um administrador. O menu fica assim:
   - *Todas* e *Aguardando*: aprovar ou recusar pedidos.
   - *Lista para a missa*: escolha a missa, clique em **Imprimir**, e a folha sai pronta para ser lida pelo celebrante.
   - *Nova*: lançar uma intenção recebida na secretaria.
+  - *Estatísticas* (topo da lista): cálculo pesado feito num **Web Worker**. Veja a seção 8.
 - **Agenda**
   - *Eventos*: cadastro com tipo, data, hora, descrição e local.
   - *Horários fixos*: a grade semanal de missas que aparece no site.
@@ -163,6 +164,8 @@ crud_catedral_ppi/
 │   ├── admin.php                             ← proteção das páginas de admin
 │   └── layout_topo.php / layout_rodape.php   ← menu, cabeçalho e rodapé
 ├── assets/ (css, js, img)
+│   └── js/estatisticas_calculo.js,           ← cálculo das estatísticas
+│       js/estatisticas_worker.js             ← Web Worker (thread separada)
 └── módulos de cadastro (CRUD):
     intencao/  evento/  horario/  eclesiastico/  usuario/
     pastoral/  dizimo/  endereco/
@@ -175,6 +178,20 @@ Cada módulo segue o mesmo padrão:
 - `editar.php` e `update.php`: alterar um registro.
 - `excluir.php`: excluir.
 - `_campos.php` e `_validar.php`: partes usadas tanto para criar quanto para alterar.
+
+### Estatísticas com Web Worker (thread no navegador)
+
+Na lista de intenções (`intencao/listar.php`), o cartão **Estatísticas das intenções** mostra a diferença entre fazer um cálculo pesado na própria página e fazer o mesmo cálculo numa **thread separada**. O cálculo é simulado com um laço grande, de 3 a 5 segundos.
+
+- **Calcular com Web Worker:** a página envia os dados ao worker (`postMessage`) e continua livre: o relógio "Página respondendo" segue contando, a busca e a janela de exclusão funcionam, e a barra mostra o progresso. O botão **Cancelar** encerra a thread (`worker.terminate()`).
+- **Calcular sem worker (trava):** o mesmo cálculo roda na thread da página. O relógio para, nada responde, e no fim aparece o **maior travamento da tela** (em ms).
+
+Detalhes:
+- Os dois modos usam a mesma função, em `assets/js/estatisticas_calculo.js`. O worker (`assets/js/estatisticas_worker.js`) só a carrega com `importScripts` e devolve o resultado.
+- O worker recebe só tipo, situação, origem, data e missa de cada intenção, **sem nomes nem contatos** (LGPD).
+- O tamanho do cálculo fica em `VOLTAS_TRABALHO_PESADO`.
+- Abra a página pelo `http://localhost/...`. Aberta direto do disco (`file://`), o navegador bloqueia o worker.
+- O PHP do XAMPP não cria threads sem a extensão `parallel`; por isso a thread fica no navegador.
 
 ---
 
@@ -192,4 +209,5 @@ Cada módulo segue o mesmo padrão:
    - Veja a "Minha área".
    - Tente abrir `painel.php`: o acesso é bloqueado.
 6. Entre como `gabi.lemos@exemplo.com` e conceda o consentimento LGPD.
-7. Ligue o **modo noturno** e o **modo daltônico** e navegue pelas páginas.
+7. Ainda como admin, em **Intenções**, clique em *Calcular sem worker* e tente digitar na busca: a tela trava. Depois clique em *Calcular com Web Worker* e repita: a tela continua respondendo.
+8. Ligue o **modo noturno** e o **modo daltônico** e navegue pelas páginas.
