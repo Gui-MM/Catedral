@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Emblema da Catedral">
+  <circle cx="32" cy="32" r="31" fill="#6b1d2a"/>
+  <circle cx="32" cy="32" r="27.5" fill="none" stroke="#d4a947" stroke-width="1.5"/>
+  <!-- cruz -->
+  <rect x="30.6" y="9" width="2.8" height="11" rx="1" fill="#d4a947"/>
+  <rect x="27" y="12.2" width="10" height="2.6" rx="1" fill="#d4a947"/>
+  <!-- frontão -->
+  <path d="M18 31 L32 21 L46 31 Z" fill="#f4e7c7"/>
+  <!-- corpo -->
+  <rect x="19" y="31" width="26" height="19" fill="#f4e7c7"/>
+  <!-- porta em arco -->
+  <path d="M28 50 V42 a4 4 0 0 1 8 0 V50 Z" fill="#6b1d2a"/>
+  <!-- rosácea -->
+  <circle cx="32" cy="28.5" r="2.4" fill="#d4a947"/>
+  <!-- janelas -->
+  <path d="M22 45 V39 a2 2 0 0 1 4 0 V45 Z" fill="#6b1d2a"/>
+  <path d="M38 45 V39 a2 2 0 0 1 4 0 V45 Z" fill="#6b1d2a"/>
+  <!-- base -->
+  <rect x="16" y="50" width="32" height="2.5" rx="1" fill="#d4a947"/>
+</svg>
